@@ -54,7 +54,7 @@ ai_summary:
 - `src/ai_reviewer/model.py`：OpenAI-compatible transport、明确的两协议、超时、大小限制、SSE 解析和错误码；hybrid Stage 1 结构失败由 Coordinator 在本地按严格白名单做无损规范化，不发起额外模型调用。
 - `src/ai_reviewer/channels.py`、`model_errors.py`：显式渠道选择、冷却、版本化归属恢复和不读取异常正文的故障分类；轮换请求仍由 Coordinator 预留额度和编排。
 - `src/ai_reviewer/evidence.py`：固定 MR/SHA 的只读取证参数校验、完整源码脱敏缓存、分页/文件/字符预算与证据元数据；循环由 Coordinator 控制。
-- `src/ai_reviewer/review.py`：端到端协调、SHA/范围复核、模型 JSON/位置校验、本地严格白名单规范化、hybrid Stage 1/Stage 2 与 agent 编排和安全 Markdown 渲染；agent/hybrid 统一使用批次 checkpoint 路径。
+- `src/ai_reviewer/review.py`：端到端协调、SHA/范围复核、模型 JSON/位置校验、本地严格白名单规范化、hybrid Stage 1/Stage 2 与 agent 编排；`rendering.py` 负责报告渲染、摘要合并与安全 Markdown 转义，仅依赖标准库与底层模块而不反向导入 `review.py`；agent/hybrid 统一使用批次 checkpoint 路径。
 - `src/ai_reviewer/config.py`、`runtime.py`、`cli.py`：环境配置、对象装配以及 `serve`、`worker`、`once` 入口。`AI_REVIEW_WORKER_CONCURRENCY` 仅允许 1 或 2，默认 1 沿用串行消费；2 使用单进程有界异步任务集合，空位才领取，退出先取消并等待审查和通知任务再关闭 HTTP 客户端。`once` 仍最多领取一条；不支持多实例扩容，真实渠道的两路承载能力需独立验证。
 - `tests/`：上述边界的单元与异步测试；`Dockerfile` 在 test stage 执行 Ruff、格式检查和 pytest。
 

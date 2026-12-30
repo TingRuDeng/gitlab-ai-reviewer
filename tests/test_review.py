@@ -2666,15 +2666,15 @@ def test_single_batch_dedupes_exact_duplicates_without_fuzzy_killing_related_sen
 def test_multi_batch_summary_stops_before_partial_tail_when_remaining_budget_is_too_small(
     monkeypatch,
 ) -> None:
-    import ai_reviewer.review as review_module
+    import ai_reviewer.rendering as rendering_module
 
     first = "登录接口新增图形验证码校验并锁定账号。"
     second = "订单结算页调整优惠券抵扣顺序并展示应付金额。"
     third = "消息中心新增站内信已读状态同步能力。"
-    monkeypatch.setattr(review_module, "_MAX_BATCH_SUMMARY_CHARS", 60)
-    monkeypatch.setattr(review_module, "_MIN_REMAINING_SUMMARY_CHARS", 24)
+    monkeypatch.setattr(rendering_module, "_MAX_BATCH_SUMMARY_CHARS", 60)
+    monkeypatch.setattr(rendering_module, "_MIN_REMAINING_SUMMARY_CHARS", 24)
     monkeypatch.setattr(
-        review_module,
+        rendering_module,
         "_MAX_TOTAL_SUMMARY_CHARS",
         len(first) + 2 + len(second) + 23,
     )

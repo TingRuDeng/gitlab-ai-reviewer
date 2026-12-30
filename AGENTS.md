@@ -33,7 +33,7 @@ ai_summary:
 - 配置 schema：`src/ai_reviewer/config.py`；可提交样例仅在 `config/*.env.example`，真实 Token、API key 和运行环境文件不是文档事实源。
 - webhook 与签名：`src/ai_reviewer/app.py`、`src/ai_reviewer/signing.py`、`src/ai_reviewer/events.py`。
 - 队列、租约与恢复：`src/ai_reviewer/queue.py`、`src/ai_reviewer/worker.py`、`src/ai_reviewer/reconcile.py`。
-- GitLab、diff、Secret 脱敏、模型与审查状态：`src/ai_reviewer/gitlab.py`、`src/ai_reviewer/diffing.py`、`src/ai_reviewer/redaction.py`、`src/ai_reviewer/model.py`、`src/ai_reviewer/review.py`。
+- GitLab、diff、Secret 脱敏、模型与审查状态：`src/ai_reviewer/gitlab.py`、`src/ai_reviewer/diffing.py`、`src/ai_reviewer/redaction.py`、`src/ai_reviewer/model.py`、`src/ai_reviewer/review.py`、`src/ai_reviewer/rendering.py`。
 - 运行装配和命令：`src/ai_reviewer/runtime.py`、`src/ai_reviewer/cli.py`、`src/ai_reviewer/__main__.py`。
 - 自动化证据：`tests/`、`Dockerfile`、`.github/workflows/ci.yml`；运行样例：`compose.example.yml`。
 
@@ -95,7 +95,7 @@ Quick 中的项目命令要求已存在与 `uv.lock` 匹配的环境，不得为
 - diff 过滤、预算、分批与新增/删除行定位：`diffing.py`；Secret 脱敏：`redaction.py`。
 - 模型 transport、协议、流式响应和结构化输出：`model.py`；多渠道配置与冷却：`config.py`、`channels.py`；可轮换故障的安全分类：`model_errors.py`。
 - Agent 和 hybrid Stage 2 的固定 MR/SHA 只读取证、参数/分页/文件预算、完整源码脱敏和证据元数据：`evidence.py`；有界循环与独立复核仍由 `review.py` 编排。
-- SHA/范围复核、Finding 校验和状态渲染：`review.py`。
+- SHA/范围复核与编排、Finding 校验：`review.py`；报告渲染与安全 Markdown：`rendering.py`。
 - 配置、依赖装配和 CLI：`config.py`、`runtime.py`、`cli.py`。
 - 容器与 CI：`Dockerfile`、`compose.example.yml`、`.github/workflows/ci.yml`。
 - 被审仓库的业务正确性仍归对应业务仓库；本仓只拥有审查服务及其 GitLab/模型契约。
