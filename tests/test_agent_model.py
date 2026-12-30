@@ -445,6 +445,8 @@ async def test_agent_bounded_replay_and_stream_total(monkeypatch):
     import ai_reviewer.model as model_module
 
     monkeypatch.setattr(model_module, "_MAX_AGENT_SESSION_BYTES", 1024)
+    stream_limit = len(b"".join(tool_events())) - 1
+    monkeypatch.setattr(model_module, "_MAX_SSE_STREAM_BYTES", stream_limit)
     calls = []
 
     def handle(request):
@@ -1465,6 +1467,104 @@ def _assert_safe_session_budget(budget):
             assert type(value) is int and value >= 0, key
 
 
+def test_sse_stream_budget_defaults_are_decoupled():
+    import ai_reviewer.model as model_module
+
+    assert model_module._MAX_AGENT_SESSION_BYTES == 8 * 1024 * 1024
+    assert model_module._MAX_SSE_STREAM_BYTES == 32 * 1024 * 1024
+
+
+def _pad_sse_comments(stream: bytes, minimum_bytes: int) -> bytes:
+    if len(stream) >= minimum_bytes:
+        return stream
+    return stream + b": " + b"x" * (minimum_bytes - len(stream) - 4) + b"\n\n"
+
+
+def _sse_completion_fixture(api_mode, text):
+    messages = [{"role": "user", "content": "short"}]
+    if api_mode == "responses_sse":
+        events, item = _responses_message_events(0, "item-1", text)
+        events = [
+            _sse_event("response.created", response=_response(status="in_progress")),
+            *events,
+            _sse_event(
+                "response.completed",
+                response={**_response(status="completed"), "output": [item]},
+            ),
+        ]
+        input_bytes = len(json.dumps(_responses_agent_input(messages), ensure_ascii=False).encode())
+        output_bytes = len(json.dumps([item], ensure_ascii=False).encode())
+    else:
+        events = stream_events(text=text)
+        input_bytes = len(json.dumps(messages, ensure_ascii=False).encode())
+        output_bytes = len(
+            json.dumps([{"type": "text", "text": text}], ensure_ascii=False).encode()
+        )
+    return messages, events, input_bytes, output_bytes
+
+
+@pytest.mark.parametrize("api_mode", ["responses_sse", "claude_messages"])
+async def test_raw_sse_stream_over_session_limit_completes(monkeypatch, caplog, api_mode):
+    import ai_reviewer.model as model_module
+
+    messages, events, input_bytes, output_bytes = _sse_completion_fixture(api_mode, "ok")
+    session_limit = max(input_bytes, output_bytes) + 16
+    raw_stream = _pad_sse_comments(b"".join(events), session_limit + 64)
+    stream_limit = len(raw_stream) + 64
+    assert input_bytes < session_limit
+    assert output_bytes < session_limit < len(raw_stream) < stream_limit
+    monkeypatch.setattr(model_module, "_MAX_AGENT_SESSION_BYTES", session_limit)
+    monkeypatch.setattr(model_module, "_MAX_SSE_STREAM_BYTES", stream_limit)
+    chunks = [raw_stream[i : i + 32] for i in range(0, len(raw_stream), 32)]
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Chunks(chunks)))
+    ) as http:
+        model = _responses_reviewer(http) if api_mode == "responses_sse" else reviewer(http)
+        with caplog.at_level(logging.INFO, logger="ai_reviewer.model"):
+            turn = await single_turn(model, messages)
+    assert turn.stop_reason == "end_turn"
+    assert turn.text == "ok"
+    metrics = _model_metrics(caplog)
+    assert "session_budget" not in metrics
+    assert "agent_session_budget" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "api_mode,expected_trigger",
+    [
+        ("responses_sse", "responses_output"),
+        ("claude_messages", "claude_output"),
+    ],
+)
+async def test_structured_output_still_uses_agent_session_budget(
+    monkeypatch, caplog, api_mode, expected_trigger
+):
+    import ai_reviewer.model as model_module
+
+    messages, events, input_bytes, output_bytes = _sse_completion_fixture(api_mode, "x" * 512)
+    session_limit = output_bytes - 1
+    raw_stream = b"".join(events)
+    stream_limit = len(raw_stream) + 64
+    assert input_bytes < session_limit < len(raw_stream) < stream_limit
+    monkeypatch.setattr(model_module, "_MAX_AGENT_SESSION_BYTES", session_limit)
+    monkeypatch.setattr(model_module, "_MAX_SSE_STREAM_BYTES", stream_limit)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Chunks(events)))
+    ) as http:
+        model = _responses_reviewer(http) if api_mode == "responses_sse" else reviewer(http)
+        with caplog.at_level(logging.INFO, logger="ai_reviewer.model"):
+            with pytest.raises(ModelResponseError) as caught:
+                await single_turn(model, messages)
+    assert caught.value.error_code == "agent_session_budget"
+    budget = _model_metrics(caplog)["session_budget"]
+    assert budget["trigger"] == expected_trigger
+    assert budget["bytes"] == output_bytes
+    assert budget["limit_bytes"] == session_limit
+    _assert_safe_session_budget(budget)
+
+
 class _SwitchLimitChunks(Chunks):
     def __init__(self, chunks, module, limit):
         super().__init__(chunks)
@@ -1589,7 +1689,7 @@ async def test_agent_session_budget_logs_responses_stream_diagnostics(monkeypatc
     ]
     limit = sum(len(event) for event in events[:5])
     overflow = events[5]
-    monkeypatch.setattr(model_module, "_MAX_AGENT_SESSION_BYTES", limit)
+    monkeypatch.setattr(model_module, "_MAX_SSE_STREAM_BYTES", limit)
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Chunks(events)))
@@ -1732,7 +1832,7 @@ async def test_agent_session_budget_logs_claude_stream_diagnostics(monkeypatch, 
     ]
     limit = sum(len(event) for event in events[:12])
     overflow = events[12]
-    monkeypatch.setattr(model_module, "_MAX_AGENT_SESSION_BYTES", limit)
+    monkeypatch.setattr(model_module, "_MAX_SSE_STREAM_BYTES", limit)
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Chunks(events)))

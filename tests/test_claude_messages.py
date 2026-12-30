@@ -331,6 +331,34 @@ async def test_native_terminal_allows_trailing_empty_sse_lines(tail):
         assert await reviewer(client).review("prompt") == "complete"
 
 
+async def test_native_review_enforces_sse_stream_limit(caplog):
+    caplog.set_level(logging.INFO, logger="ai_reviewer.model")
+    chunk = b": " + b"x" * 262_000 + b"\n\n"
+    chunks = [chunk] * 129
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(200, stream=Chunks(chunks)))
+    ) as client:
+        with pytest.raises(ModelResponseError) as caught:
+            await reviewer(client).review("secret-prompt")
+    assert caught.value.error_code == "agent_session_budget"
+    record = next(r for r in caplog.records if r.name == "ai_reviewer.model")
+    assert record.model_metrics["session_budget"] == {
+        "trigger": "claude_stream",
+        "bytes": len(chunk) * len(chunks),
+        "limit_bytes": 32 * 1024 * 1024,
+        "chunk_bytes": len(chunk),
+        "event_count": 0,
+        "output_chars": 0,
+        "thinking_chars": 0,
+        "signature_chars": 0,
+        "block_count": 0,
+        "tool_calls": 0,
+    }
+    assert record.model_metrics["session_budget"]["bytes"] > 32 * 1024 * 1024
+    assert "secret-" not in caplog.text
+
+
 @pytest.mark.parametrize(
     "field,value",
     [

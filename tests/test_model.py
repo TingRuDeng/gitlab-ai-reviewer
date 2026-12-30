@@ -231,13 +231,13 @@ async def test_responses_malformed_sse_frame_retains_safe_history(caplog):
             "model_response_too_large",
         ),
         (
-            [b": " + b"x" * 262_000 + b"\n\n"] * 33,
+            [b": " + b"x" * 262_000 + b"\n\n"] * 129,
             "agent_session_budget",
             "stream",
             "agent_session_budget",
         ),
     ],
-    ids=["frame_256kb_limit", "stream_8mib_limit"],
+    ids=["frame_256kb_limit", "stream_32mib_limit"],
 )
 async def test_responses_sse_stage_one_enforces_frame_and_stream_limits(
     caplog, chunks, error_code, origin, reason
@@ -266,6 +266,11 @@ async def test_responses_sse_stage_one_enforces_frame_and_stream_limits(
     diagnostic = record.model_metrics["responses_diagnostic"]
     assert diagnostic["origin"] == origin
     assert diagnostic["reason"] == reason
+    if error_code == "agent_session_budget":
+        budget = record.model_metrics["session_budget"]
+        assert budget["trigger"] == "responses_stream"
+        assert budget["bytes"] > 32 * 1024 * 1024
+        assert budget["limit_bytes"] == 32 * 1024 * 1024
     assert "secret-" not in caplog.text
 
 

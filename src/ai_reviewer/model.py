@@ -105,6 +105,7 @@ ModelResponseErrorCode = Literal[
 ]
 
 _MAX_AGENT_SESSION_BYTES = 8 * 1024 * 1024
+_MAX_SSE_STREAM_BYTES = 32 * 1024 * 1024
 _DEFAULT_MAX_REASONING_CHARS = 200_000
 _MAX_REASONING_CHARS = 1_000_000
 _AGENT_SYSTEM_PROMPT = (
@@ -865,11 +866,11 @@ class _ResponsesAgentStream:
 
     def feed(self, chunk: bytes) -> None:
         self.stream_bytes += len(chunk)
-        if self.stream_bytes > _MAX_AGENT_SESSION_BYTES:
+        if self.stream_bytes > _MAX_SSE_STREAM_BYTES:
             self.metrics["session_budget"] = {
                 "trigger": "responses_stream",
                 "bytes": self.stream_bytes,
-                "limit_bytes": _MAX_AGENT_SESSION_BYTES,
+                "limit_bytes": _MAX_SSE_STREAM_BYTES,
                 "chunk_bytes": len(chunk),
                 "event_count": self.event_count,
                 "output_chars": self.text_chars,
@@ -1624,22 +1625,21 @@ class _ClaudeStream:
         raise ModelResponseError("invalid_model_api_response", "invalid model API response")
 
     def feed(self, chunk: bytes) -> None:
-        if self.agent_tools is not None:
-            self.stream_bytes += len(chunk)
-            if self.stream_bytes > _MAX_AGENT_SESSION_BYTES:
-                self.metrics["session_budget"] = {
-                    "trigger": "claude_stream",
-                    "bytes": self.stream_bytes,
-                    "limit_bytes": _MAX_AGENT_SESSION_BYTES,
-                    "chunk_bytes": len(chunk),
-                    "event_count": self.event_count,
-                    "output_chars": self.output_chars,
-                    "thinking_chars": self.thinking_chars,
-                    "signature_chars": self.signature_chars,
-                    "block_count": len(self.blocks) + (1 if self.block is not None else 0),
-                    "tool_calls": len(self.tool_ids),
-                }
-                raise ModelResponseError("agent_session_budget", "agent session budget exceeded")
+        self.stream_bytes += len(chunk)
+        if self.stream_bytes > _MAX_SSE_STREAM_BYTES:
+            self.metrics["session_budget"] = {
+                "trigger": "claude_stream",
+                "bytes": self.stream_bytes,
+                "limit_bytes": _MAX_SSE_STREAM_BYTES,
+                "chunk_bytes": len(chunk),
+                "event_count": self.event_count,
+                "output_chars": self.output_chars,
+                "thinking_chars": self.thinking_chars,
+                "signature_chars": self.signature_chars,
+                "block_count": len(self.blocks) + (1 if self.block is not None else 0),
+                "tool_calls": len(self.tool_ids),
+            }
+            raise ModelResponseError("agent_session_budget", "agent session budget exceeded")
         for offset in range(0, len(chunk), 8192):
             self.buffer.extend(chunk[offset : offset + 8192])
             while match := self._FRAME_END.search(self.buffer):
