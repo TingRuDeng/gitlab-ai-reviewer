@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gitlab-ai-reviewer"
+version = "0.1.0"
+description = "Evidence-verified AI Merge Request reviewer for GitLab"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "httpx>=0.28,<1",
+  "pydantic-settings>=2.8,<3",
+  "uvicorn>=0.34,<1",
+]
+
+[project.scripts]
+gitlab-ai-reviewer = "ai_reviewer.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/TingRuDeng/gitlab-ai-reviewer"
+Repository = "https://github.com/TingRuDeng/gitlab-ai-reviewer"
+Issues = "https://github.com/TingRuDeng/gitlab-ai-reviewer/issues"
+
+[dependency-groups]
+dev = [
+  "pytest>=8,<10",
+  "pytest-asyncio>=0.25,<2",
+  "ruff>=0.11,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ai_reviewer"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+asyncio_mode = "auto"
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "RUF"]
+allowed-confusables = ["，", "：", "；"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S106"]

@@ -1,0 +1,73 @@
+services:
+  webhook:
+    image: gitlab-ai-reviewer:local
+    command: ["serve"]
+    env_file:
+      - ./config/webhook.env
+    environment:
+      AI_REVIEW_PROCESS_ROLE: webhook
+      AI_REVIEW_WORKER_CONSUMPTION_STATUS_PATH: /var/lib/gitlab-ai-reviewer/worker-consumption.json
+      AI_REVIEW_WORKER_CONSUMPTION_MAX_AGE_SECONDS: "180"
+      AI_REVIEW_WORKER_QUEUE_UNAVAILABLE_GRACE_SECONDS: "60"
+    init: true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - reviewer-data:/var/lib/gitlab-ai-reviewer
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).read()",
+        ]
+
+  worker:
+    image: gitlab-ai-reviewer:local
+    command: ["worker"]
+    env_file:
+      - ./config/worker.env
+    environment:
+      AI_REVIEW_PROCESS_ROLE: worker
+      AI_REVIEW_WORKER_HEARTBEAT_PATH: /run/gitlab-ai-reviewer/worker.heartbeat
+      AI_REVIEW_WORKER_HEARTBEAT_MAX_AGE_SECONDS: "180"
+      AI_REVIEW_WORKER_CONSUMPTION_STATUS_PATH: /var/lib/gitlab-ai-reviewer/worker-consumption.json
+      AI_REVIEW_WORKER_CONSUMPTION_MAX_AGE_SECONDS: "180"
+      AI_REVIEW_WORKER_QUEUE_UNAVAILABLE_GRACE_SECONDS: "60"
+    init: true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /run/gitlab-ai-reviewer:size=1m,uid=10001,gid=10001,mode=0750
+    volumes:
+      - reviewer-data:/var/lib/gitlab-ai-reviewer
+    healthcheck:
+      test:
+        ["CMD", "python", "-m", "ai_reviewer.health"]
+
+volumes:
+  reviewer-data:
