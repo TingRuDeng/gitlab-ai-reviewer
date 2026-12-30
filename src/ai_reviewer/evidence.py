@@ -17,6 +17,22 @@ from ai_reviewer.diffing import (
 from ai_reviewer.gitlab import GitLabCoverageError, RepositoryFile, RepositoryPage
 
 EVIDENCE_POLICY = "repository-evidence-v10"
+EVIDENCE_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "agent_unknown_tool",
+        "evidence_path_denied",
+        "evidence_file_budget",
+        "evidence_context_budget",
+        "evidence_scope_mismatch",
+        "evidence_redaction_failed",
+        "evidence_unavailable",
+        "evidence_base_unavailable",
+        "evidence_invalid_range",
+        "evidence_invalid_page",
+        "evidence_incomplete",
+        "evidence_page_incomplete",
+    }
+)
 MAX_FILES = 100
 MAX_CONTEXT_CHARS = 300_000
 MAX_COMPLETE_READS = MAX_FILES

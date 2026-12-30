@@ -1,4 +1,7 @@
+import logging
 from typing import Protocol
+
+import httpx
 
 from ai_reviewer.events import (
     LastCommit,
@@ -6,8 +9,10 @@ from ai_reviewer.events import (
     MergeRequestPayload,
     Project,
 )
-from ai_reviewer.gitlab import OpenMergeRequest
-from ai_reviewer.queue import SQLiteQueue
+from ai_reviewer.gitlab import GitLabCoverageError, OpenMergeRequest
+from ai_reviewer.queue import QueueUnavailableError, SQLiteQueue
+
+logger = logging.getLogger(__name__)
 
 
 class GitLabScanPort(Protocol):
@@ -37,33 +42,59 @@ class OpenMergeRequestReconciler:
 
     async def reconcile(self) -> int:
         queued = 0
+        failures = 0
         for project_id in sorted(self._allowed_projects):
-            merge_requests = await self._gitlab.list_open_merge_requests(project_id)
-            for merge_request in merge_requests:
-                if (
-                    merge_request.draft
-                    or merge_request.target_branch not in self._allowed_target_branches
-                ):
-                    continue
-                if not await self._gitlab.review_gate_needs_reconciliation(
+            try:
+                merge_requests = await self._gitlab.list_open_merge_requests(project_id)
+            except QueueUnavailableError:
+                raise
+            except (httpx.HTTPError, ValueError, RuntimeError, GitLabCoverageError) as error:
+                failures += 1
+                logger.warning(
+                    "reconciliation project scan failed project_id=%s error_type=%s",
                     project_id,
-                    merge_request.iid,
-                    merge_request.sha,
-                ):
+                    type(error).__name__,
+                )
+                continue
+            for merge_request in merge_requests:
+                try:
+                    if (
+                        merge_request.draft
+                        or merge_request.target_branch not in self._allowed_target_branches
+                    ):
+                        continue
+                    if not await self._gitlab.review_gate_needs_reconciliation(
+                        project_id,
+                        merge_request.iid,
+                        merge_request.sha,
+                    ):
+                        continue
+                    payload = MergeRequestPayload(
+                        object_kind="merge_request",
+                        project=Project(id=project_id),
+                        object_attributes=MergeRequestAttributes(
+                            iid=merge_request.iid,
+                            action="update",
+                            state="opened",
+                            draft=False,
+                            target_branch=merge_request.target_branch,
+                            last_commit=LastCommit(id=merge_request.sha),
+                        ),
+                    ).model_dump_json()
+                    delivery_id = f"reconcile:{project_id}:{merge_request.iid}:{merge_request.sha}"
+                    if self._queue.enqueue_reconciliation(delivery_id, payload.encode()):
+                        queued += 1
+                except QueueUnavailableError:
+                    raise
+                except (httpx.HTTPError, ValueError, RuntimeError, GitLabCoverageError) as error:
+                    failures += 1
+                    logger.warning(
+                        "reconciliation merge request failed project_id=%s mr_iid=%s error_type=%s",
+                        project_id,
+                        merge_request.iid,
+                        type(error).__name__,
+                    )
                     continue
-                payload = MergeRequestPayload(
-                    object_kind="merge_request",
-                    project=Project(id=project_id),
-                    object_attributes=MergeRequestAttributes(
-                        iid=merge_request.iid,
-                        action="update",
-                        state="opened",
-                        draft=False,
-                        target_branch=merge_request.target_branch,
-                        last_commit=LastCommit(id=merge_request.sha),
-                    ),
-                ).model_dump_json()
-                delivery_id = f"reconcile:{project_id}:{merge_request.iid}:{merge_request.sha}"
-                if self._queue.enqueue_reconciliation(delivery_id, payload.encode()):
-                    queued += 1
+        if failures > 0:
+            raise RuntimeError(f"reconciliation failed for {failures} target(s)")
         return queued

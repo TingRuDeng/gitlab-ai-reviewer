@@ -36,7 +36,7 @@ class ChannelFailure:
     cooldown: float = 60
 
 
-_ERRORS = {
+_TYPED_FAILURES = {
     "authentication_error": ChannelFailure("authentication", 300),
     "invalid_api_key": ChannelFailure("authentication", 300),
     "permission_error": ChannelFailure("permission", 300),
@@ -51,6 +51,9 @@ _ERRORS = {
     "api_error": ChannelFailure("server_error"),
     "timeout_error": ChannelFailure("timeout"),
 }
+CHANNEL_FAILURE_CODES: frozenset[str] = frozenset(
+    {"transport"} | {failure.code for failure in _TYPED_FAILURES.values()}
+)
 MAX_ERROR_BYTES = 262_144
 
 
@@ -61,8 +64,8 @@ def typed_failure(value: object) -> ChannelFailure | None:
     # code 通常比通用 type 更具体，例如 invalid_request_error + model_not_found。
     for name in ("code", "type"):
         field = read(name)
-        if isinstance(field, str) and field in _ERRORS:
-            return _ERRORS[field]
+        if isinstance(field, str) and field in _TYPED_FAILURES:
+            return _TYPED_FAILURES[field]
     return None
 
 

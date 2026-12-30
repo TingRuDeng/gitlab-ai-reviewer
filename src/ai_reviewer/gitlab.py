@@ -6,7 +6,8 @@ import html
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
@@ -333,6 +334,7 @@ class GitLabClient:
         if self._allowed_target_branches is not None and not self._allowed_target_branches:
             raise ValueError("GitLab target branch allowlist must not be empty")
         self._note_locks: dict[tuple[int, int], asyncio.Lock] = {}
+        self._note_lock_waiters: dict[tuple[int, int], int] = {}
         for name in (
             "httpx",
             "httpcore.connection",
@@ -345,6 +347,23 @@ class GitLabClient:
             "httpcore.socks_proxy",
         ):
             logging.getLogger(name).addFilter(_PRIVATE_TRANSPORT_FILTER)
+
+    @asynccontextmanager
+    async def _acquire_note_lock(self, project_id: int, mr_iid: int) -> AsyncIterator[None]:
+        key = (project_id, mr_iid)
+        lock = self._note_locks.setdefault(key, asyncio.Lock())
+        self._note_lock_waiters[key] = self._note_lock_waiters.get(key, 0) + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            remaining = self._note_lock_waiters.get(key, 0) - 1
+            if remaining > 0:
+                self._note_lock_waiters[key] = remaining
+            else:
+                self._note_lock_waiters.pop(key, None)
+                if not lock.locked() and self._note_locks.get(key) is lock:
+                    self._note_locks.pop(key, None)
 
     async def get_merge_request(self, project_id: int, mr_iid: int) -> MergeRequestSnapshot:
         response = await self._request("GET", f"/projects/{project_id}/merge_requests/{mr_iid}")
@@ -754,8 +773,7 @@ class GitLabClient:
             ]
         )
         self._validate_review_body(body, head_sha, expected_status="pending")
-        lock = self._note_locks.setdefault((project_id, mr_iid), asyncio.Lock())
-        async with lock:
+        async with self._acquire_note_lock(project_id, mr_iid):
             current_snapshot = await self.get_merge_request(project_id, mr_iid)
             if not queue_guard() or not self._is_publishable_snapshot(current_snapshot, head_sha):
                 return False
@@ -824,8 +842,7 @@ class GitLabClient:
         lease_guard: Callable[[], None] | None = None,
     ) -> bool:
         self._validate_review_body(body, head_sha)
-        lock = self._note_locks.setdefault((project_id, mr_iid), asyncio.Lock())
-        async with lock:
+        async with self._acquire_note_lock(project_id, mr_iid):
             # A stale webhook must not reopen or rewrite the Discussion for a
             # newer commit.  The coordinator also checks scope, but this
             # client-side fence protects every direct begin_review caller.
@@ -971,8 +988,7 @@ class GitLabClient:
         lease_guard: Callable[[], None] | None = None,
     ) -> bool:
         self._validate_review_body(body, head_sha, expected_status=status)
-        lock = self._note_locks.setdefault((project_id, mr_iid), asyncio.Lock())
-        async with lock:
+        async with self._acquire_note_lock(project_id, mr_iid):
             current_snapshot = await self.get_merge_request(project_id, mr_iid)
             if not self._is_publishable_snapshot(
                 current_snapshot, head_sha

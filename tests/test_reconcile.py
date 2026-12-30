@@ -1,11 +1,12 @@
 import json
 from dataclasses import dataclass, field
 
+import httpx
 import pytest
 
 from ai_reviewer.events import MergeRequestPayload
 from ai_reviewer.gitlab import OpenMergeRequest
-from ai_reviewer.queue import SQLiteQueue
+from ai_reviewer.queue import QueueUnavailableError, SQLiteQueue
 from ai_reviewer.reconcile import OpenMergeRequestReconciler
 
 
@@ -15,9 +16,14 @@ class FakeScanGitLab:
     required: set[tuple[int, int, str]]
     list_calls: list[int] = field(default_factory=list)
     gate_calls: list[tuple[int, int, str]] = field(default_factory=list)
+    list_errors: dict[int, Exception] = field(default_factory=dict)
+    gate_errors: dict[tuple[int, int, str], Exception] = field(default_factory=dict)
 
     async def list_open_merge_requests(self, project_id: int) -> list[OpenMergeRequest]:
         self.list_calls.append(project_id)
+        error = self.list_errors.get(project_id)
+        if error is not None:
+            raise error
         return self.merge_requests.get(project_id, [])
 
     async def review_gate_needs_reconciliation(
@@ -28,6 +34,9 @@ class FakeScanGitLab:
     ) -> bool:
         key = (project_id, mr_iid, head_sha)
         self.gate_calls.append(key)
+        error = self.gate_errors.get(key)
+        if error is not None:
+            raise error
         return key in self.required
 
 
@@ -143,3 +152,141 @@ async def test_reconciler_scans_allowed_projects_in_stable_order(tmp_path) -> No
 
     assert await reconciler.reconcile() == 0
     assert gitlab.list_calls == [401, 402, 408]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_kind", ["runtime", "http"])
+async def test_reconciler_isolates_single_merge_request_failure(
+    tmp_path, caplog, failure_kind: str
+) -> None:
+    sha = "a" * 40
+    healthy_sha = "b" * 40
+    next_project_sha = "c" * 40
+    body_text = "secret-response-body"
+    request = httpx.Request("GET", "https://git.test/api/v4/projects/7/merge_requests/3")
+    error: Exception
+    if failure_kind == "runtime":
+        error = RuntimeError("multiple reviewer discussions found")
+    else:
+        response = httpx.Response(500, text=body_text, request=request)
+        error = httpx.HTTPStatusError(body_text, request=request, response=response)
+    gitlab = FakeScanGitLab(
+        merge_requests={
+            7: [
+                OpenMergeRequest(iid=3, sha=sha, draft=False, target_branch="dev"),
+                OpenMergeRequest(iid=4, sha=healthy_sha, draft=False, target_branch="dev"),
+            ],
+            8: [
+                OpenMergeRequest(
+                    iid=1,
+                    sha=next_project_sha,
+                    draft=False,
+                    target_branch="dev",
+                )
+            ],
+        },
+        required={
+            (7, 3, sha),
+            (7, 4, healthy_sha),
+            (8, 1, next_project_sha),
+        },
+        gate_errors={(7, 3, sha): error},
+    )
+    queue = SQLiteQueue(tmp_path / "reviewer.db")
+    reconciler = OpenMergeRequestReconciler(
+        queue,
+        gitlab,
+        allowed_projects=frozenset({7, 8}),
+        allowed_target_branches=frozenset({"dev"}),
+    )
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(RuntimeError, match=r"reconciliation failed for 1 target\(s\)"):
+            await reconciler.reconcile()
+
+    assert sorted(item.delivery_id for item in queue.list_queued()) == sorted(
+        [
+            f"reconcile:7:4:{healthy_sha}",
+            f"reconcile:8:1:{next_project_sha}",
+        ]
+    )
+    assert gitlab.gate_calls == [
+        (7, 3, sha),
+        (7, 4, healthy_sha),
+        (8, 1, next_project_sha),
+    ]
+    assert "reconciliation merge request failed project_id=7 mr_iid=3 error_type=" in caplog.text
+    assert body_text not in caplog.text
+    assert "multiple reviewer discussions found" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_reconciler_isolates_project_scan_failure(tmp_path, caplog) -> None:
+    sha = "a" * 40
+    body_text = "secret-project-response-body"
+    request = httpx.Request("GET", "https://git.test/api/v4/projects/7/merge_requests")
+    response = httpx.Response(503, text=body_text, request=request)
+    error = httpx.HTTPStatusError(body_text, request=request, response=response)
+    gitlab = FakeScanGitLab(
+        merge_requests={
+            8: [OpenMergeRequest(iid=2, sha=sha, draft=False, target_branch="dev")],
+        },
+        required={(8, 2, sha)},
+        list_errors={7: error},
+    )
+    queue = SQLiteQueue(tmp_path / "reviewer.db")
+    reconciler = OpenMergeRequestReconciler(
+        queue,
+        gitlab,
+        allowed_projects=frozenset({7, 8}),
+        allowed_target_branches=frozenset({"dev"}),
+    )
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(RuntimeError, match=r"reconciliation failed for 1 target\(s\)"):
+            await reconciler.reconcile()
+
+    assert gitlab.list_calls == [7, 8]
+    assert [item.delivery_id for item in queue.list_queued()] == [
+        f"reconcile:8:2:{sha}",
+    ]
+    assert "reconciliation project scan failed project_id=7 error_type=HTTPStatusError" in (
+        caplog.text
+    )
+    assert body_text not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_reconciler_propagates_queue_unavailable_without_scanning_further(tmp_path) -> None:
+    sha = "a" * 40
+    gitlab = FakeScanGitLab(
+        merge_requests={
+            7: [
+                OpenMergeRequest(iid=3, sha=sha, draft=False, target_branch="dev"),
+                OpenMergeRequest(iid=4, sha="b" * 40, draft=False, target_branch="dev"),
+            ],
+            8: [OpenMergeRequest(iid=1, sha="c" * 40, draft=False, target_branch="dev")],
+        },
+        required={
+            (7, 3, sha),
+            (7, 4, "b" * 40),
+            (8, 1, "c" * 40),
+        },
+    )
+
+    class QueueUnavailable:
+        def enqueue_reconciliation(self, delivery_id: str, payload: bytes) -> bool:
+            raise QueueUnavailableError("queue database is busy")
+
+    reconciler = OpenMergeRequestReconciler(
+        QueueUnavailable(),
+        gitlab,
+        allowed_projects=frozenset({7, 8}),
+        allowed_target_branches=frozenset({"dev"}),
+    )
+
+    with pytest.raises(QueueUnavailableError, match="queue database is busy"):
+        await reconciler.reconcile()
+
+    assert gitlab.gate_calls == [(7, 3, sha)]
+    assert gitlab.list_calls == [7]

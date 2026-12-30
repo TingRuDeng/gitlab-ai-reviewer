@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Literal, TypedDict
 from urllib.parse import urlparse
 
 import httpx
@@ -25,7 +25,22 @@ from ai_reviewer.model_errors import (
     typed_failure,
 )
 
-model_call_context: ContextVar[dict | None] = ContextVar("model_call_context", default=None)
+
+class ModelCallContext(TypedDict, total=False):
+    channel: str
+    project_id: int
+    mr_iid: int
+    head_sha: str
+    stage: str
+    batch: int
+    review_mode: Literal["hybrid", "agent"]
+    allow_tools: bool
+    rule_profiles: list[str]
+
+
+model_call_context: ContextVar[ModelCallContext | None] = ContextVar(
+    "model_call_context", default=None
+)
 
 ModelAPIMode = Literal["responses_sse", "claude_messages"]
 ReasoningEffort = Literal["low", "medium", "high", "xhigh", "max"]

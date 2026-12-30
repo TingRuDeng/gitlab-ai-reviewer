@@ -2853,3 +2853,94 @@ async def test_concurrent_begins_use_a_single_reviewer_discussion() -> None:
 
     assert [request.method for request in requests].count("POST") == 1
     assert [request.method for request in requests].count("PUT") == 0
+
+
+@pytest.mark.asyncio
+async def test_note_lock_serializes_concurrent_access_and_is_reclaimed() -> None:
+    async with httpx.AsyncClient() as http_client:
+        client = GitLabClient(
+            base_url="https://git.example.test",
+            token="token-value",
+            reviewer_user_id=42,
+            http_client=http_client,
+        )
+        order: list[str] = []
+        locks: list[asyncio.Lock] = []
+        active = 0
+        max_active = 0
+        first_entered = asyncio.Event()
+        release_first = asyncio.Event()
+
+        async def use_lock(name: str) -> None:
+            nonlocal active, max_active
+            async with client._acquire_note_lock(7, 3):
+                locks.append(client._note_locks[(7, 3)])
+                active += 1
+                max_active = max(max_active, active)
+                order.append(f"{name}:enter")
+                if name == "first":
+                    first_entered.set()
+                    await release_first.wait()
+                active -= 1
+                order.append(f"{name}:exit")
+
+        first = asyncio.create_task(use_lock("first"))
+        await first_entered.wait()
+        second = asyncio.create_task(use_lock("second"))
+        await asyncio.sleep(0)
+
+        assert order == ["first:enter"]
+        assert list(client._note_locks) == [(7, 3)]
+        assert client._note_lock_waiters == {(7, 3): 2}
+
+        release_first.set()
+        await asyncio.gather(first, second)
+
+    assert order == ["first:enter", "first:exit", "second:enter", "second:exit"]
+    assert max_active == 1
+    assert len(locks) == 2
+    assert locks[0] is locks[1]
+    assert client._note_locks == {}
+    assert client._note_lock_waiters == {}
+
+
+@pytest.mark.asyncio
+async def test_note_lock_reclaims_after_waiting_coroutine_is_cancelled() -> None:
+    async with httpx.AsyncClient() as http_client:
+        client = GitLabClient(
+            base_url="https://git.example.test",
+            token="token-value",
+            reviewer_user_id=42,
+            http_client=http_client,
+        )
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def holder() -> None:
+            async with client._acquire_note_lock(7, 3):
+                entered.set()
+                await release.wait()
+
+        async def waiter() -> None:
+            async with client._acquire_note_lock(7, 3):
+                pass
+
+        holding = asyncio.create_task(holder())
+        await entered.wait()
+        waiting = asyncio.create_task(waiter())
+        await asyncio.sleep(0)
+
+        assert client._note_lock_waiters == {(7, 3): 2}
+
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+
+        assert client._note_lock_waiters == {(7, 3): 1}
+        assert list(client._note_locks) == [(7, 3)]
+
+        release.set()
+        await holding
+
+    assert client._note_locks == {}
+    assert client._note_lock_waiters == {}

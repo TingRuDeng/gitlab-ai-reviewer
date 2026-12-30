@@ -11,9 +11,13 @@ from typing import get_args
 import httpx
 
 from ai_reviewer.config import ModelChannelSettings
-from ai_reviewer.evidence import MAX_SEMANTIC_STAGE_TURNS, MAX_STAGE_TURNS
+from ai_reviewer.evidence import (
+    EVIDENCE_ERROR_CODES,
+    MAX_SEMANTIC_STAGE_TURNS,
+    MAX_STAGE_TURNS,
+)
 from ai_reviewer.model import ModelResponseError, ModelResponseErrorCode, OpenAIReviewer
-from ai_reviewer.model_errors import ChannelFailure, http_failure
+from ai_reviewer.model_errors import CHANNEL_FAILURE_CODES, ChannelFailure, http_failure
 
 CHANNEL_POLICY = "channel-rotation-v3"
 _COOLDOWN_MULTIPLIERS = (1, 5, 15)
@@ -24,45 +28,29 @@ _STAGES = {
     "location_retry",
     "semantic",
 }
-_SAFE_ERRORS = set(get_args(ModelResponseErrorCode)) | {
-    "authentication",
-    "permission",
-    "quota",
-    "model_unavailable",
-    "rate_limit",
-    "overloaded",
-    "server_error",
-    "timeout",
-    "transport",
-    "remote_http",
-    "cancelled",
-    "model_call_failed",
-    "invalid_model_schema",
-    "invalid_semantic_model_schema",
-    "invalid_location",
-    "semantic_verification_failed",
-    "agent_stage_budget",
-    "agent_tool_budget",
-    "agent_session_budget",
-    "agent_duplicate_tool_id",
-    "agent_invalid_terminal",
-    "agent_invalid_tool_arguments",
-    "agent_unknown_tool",
-    "evidence_path_denied",
-    "evidence_file_budget",
-    "evidence_context_budget",
-    "evidence_scope_mismatch",
-    "evidence_redaction_failed",
-    "evidence_unavailable",
-    "evidence_base_unavailable",
-    "evidence_invalid_range",
-    "evidence_invalid_page",
-    "evidence_incomplete",
-    "evidence_page_incomplete",
-    "invalid_evidence_reference",
-    "invalid_context_check",
-    "context_check_required",
-}
+_REVIEW_STAGE_SAFE_ERRORS = frozenset(
+    {
+        "remote_http",
+        "cancelled",
+        "model_call_failed",
+        "invalid_model_schema",
+        "invalid_semantic_model_schema",
+        "invalid_location",
+        "semantic_verification_failed",
+        "agent_stage_budget",
+        "agent_duplicate_tool_id",
+        "agent_invalid_terminal",
+        "invalid_evidence_reference",
+        "invalid_context_check",
+        "context_check_required",
+    }
+)
+_SAFE_ERRORS = (
+    set(get_args(ModelResponseErrorCode))
+    | CHANNEL_FAILURE_CODES
+    | EVIDENCE_ERROR_CODES
+    | _REVIEW_STAGE_SAFE_ERRORS
+)
 
 
 def channel_failure(error: Exception) -> ChannelFailure | None:

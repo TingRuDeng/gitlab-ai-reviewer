@@ -1583,3 +1583,77 @@ def test_retired_semantic_format_retry_channel_stage_is_rejected():
         restore_single_channel_calls(payload, 0, "review-model", review_mode="hybrid", max_calls=24)
         is None
     )
+
+
+def test_safe_error_codes_cover_typed_channel_evidence_and_legacy_codes():
+    from typing import get_args
+
+    from ai_reviewer import channels, evidence, model, model_errors
+
+    typed_codes = {failure.code for failure in model_errors._TYPED_FAILURES.values()}
+    model_codes = set(get_args(model.ModelResponseErrorCode))
+
+    assert typed_codes | {"transport"} == model_errors.CHANNEL_FAILURE_CODES
+    assert typed_codes <= channels._SAFE_ERRORS
+    assert model_errors.CHANNEL_FAILURE_CODES <= channels._SAFE_ERRORS
+    assert model_codes <= channels._SAFE_ERRORS
+    assert evidence.EVIDENCE_ERROR_CODES <= channels._SAFE_ERRORS
+    assert channels._SAFE_ERRORS == (
+        model_codes
+        | model_errors.CHANNEL_FAILURE_CODES
+        | evidence.EVIDENCE_ERROR_CODES
+        | channels._REVIEW_STAGE_SAFE_ERRORS
+    )
+
+    legacy_safe_errors = {
+        "agent_duplicate_tool_id",
+        "agent_invalid_terminal",
+        "agent_invalid_tool_arguments",
+        "agent_protocol_invalid",
+        "agent_session_budget",
+        "agent_stage_budget",
+        "agent_task_timeout",
+        "agent_tool_budget",
+        "agent_unknown_tool",
+        "authentication",
+        "cancelled",
+        "context_check_required",
+        "evidence_base_unavailable",
+        "evidence_context_budget",
+        "evidence_file_budget",
+        "evidence_incomplete",
+        "evidence_invalid_page",
+        "evidence_invalid_range",
+        "evidence_page_incomplete",
+        "evidence_path_denied",
+        "evidence_redaction_failed",
+        "evidence_scope_mismatch",
+        "evidence_unavailable",
+        "invalid_context_check",
+        "invalid_evidence_reference",
+        "invalid_location",
+        "invalid_model_api_response",
+        "invalid_model_schema",
+        "invalid_semantic_model_schema",
+        "model_call_failed",
+        "model_channels_unavailable",
+        "model_response_empty",
+        "model_response_failed",
+        "model_response_incomplete",
+        "model_response_too_large",
+        "model_reasoning_too_large",
+        "model_stream_error",
+        "model_stream_idle_timeout",
+        "model_stream_total_timeout",
+        "model_unavailable",
+        "overloaded",
+        "permission",
+        "quota",
+        "rate_limit",
+        "remote_http",
+        "semantic_verification_failed",
+        "server_error",
+        "timeout",
+        "transport",
+    }
+    assert channels._SAFE_ERRORS == legacy_safe_errors

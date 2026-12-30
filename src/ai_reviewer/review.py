@@ -57,6 +57,7 @@ from ai_reviewer.evidence import (
 from ai_reviewer.gitlab import MergeRequestSnapshot, ReviewGateStatus
 from ai_reviewer.model import (
     AgentTurn,
+    ModelCallContext,
     ModelResponseError,
     model_call_context,
     rule_profiles_for_paths,
@@ -2566,6 +2567,30 @@ class ReviewCoordinator:
             # 签名与思考块仅用于同阶段原生续轮，不能进入后续阶段或 checkpoint。
             messages.clear()
 
+    def _model_call_context(
+        self,
+        request: ReviewRequest,
+        *,
+        channel: str,
+        stage: str,
+        batch_index: int,
+        rule_profiles: Sequence[str] = (),
+        allow_tools: bool | None = None,
+    ) -> ModelCallContext:
+        context: ModelCallContext = {
+            "channel": channel,
+            "project_id": request.project_id,
+            "mr_iid": request.mr_iid,
+            "head_sha": request.head_sha,
+            "stage": stage,
+            "batch": batch_index,
+            "review_mode": self._review_mode,
+            "rule_profiles": list(rule_profiles),
+        }
+        if allow_tools is not None:
+            context["allow_tools"] = allow_tools
+        return context
+
     async def _call_agent_turn(
         self,
         request: ReviewRequest,
@@ -2597,17 +2622,14 @@ class ReviewCoordinator:
             request.channel_calls.append(record)
             started = time.monotonic()
             context = model_call_context.set(
-                {
-                    "channel": "default",
-                    "project_id": request.project_id,
-                    "mr_iid": request.mr_iid,
-                    "head_sha": request.head_sha,
-                    "stage": stage,
-                    "batch": batch_index,
-                    "review_mode": self._review_mode,
-                    "allow_tools": allow_tools,
-                    "rule_profiles": list(rule_profiles),
-                }
+                self._model_call_context(
+                    request,
+                    channel="default",
+                    stage=stage,
+                    batch_index=batch_index,
+                    rule_profiles=rule_profiles,
+                    allow_tools=allow_tools,
+                )
             )
             try:
                 turn = await self._model.review_turn(messages, tools=evidence_tools())
@@ -2653,17 +2675,14 @@ class ReviewCoordinator:
         request.channel_calls.append(record)
         started = time.monotonic()
         context = model_call_context.set(
-            {
-                "channel": selected.channel.settings.id,
-                "project_id": request.project_id,
-                "mr_iid": request.mr_iid,
-                "head_sha": request.head_sha,
-                "stage": stage,
-                "batch": batch_index,
-                "review_mode": self._review_mode,
-                "allow_tools": allow_tools,
-                "rule_profiles": list(rule_profiles),
-            }
+            self._model_call_context(
+                request,
+                channel=selected.channel.settings.id,
+                stage=stage,
+                batch_index=batch_index,
+                rule_profiles=rule_profiles,
+                allow_tools=allow_tools,
+            )
         )
         try:
             turn = await selected.channel.reviewer.review_turn(messages, tools=evidence_tools())
@@ -2879,16 +2898,13 @@ class ReviewCoordinator:
         request.channel_calls.append(record)
         started = time.monotonic()
         context = model_call_context.set(
-            {
-                "channel": "default",
-                "project_id": request.project_id,
-                "mr_iid": request.mr_iid,
-                "head_sha": request.head_sha,
-                "stage": stage,
-                "batch": batch_index,
-                "review_mode": self._review_mode,
-                "rule_profiles": list(rule_profiles),
-            }
+            self._model_call_context(
+                request,
+                channel="default",
+                stage=stage,
+                batch_index=batch_index,
+                rule_profiles=rule_profiles,
+            )
         )
         try:
             response = await self._model.review(prompt)
@@ -2962,16 +2978,13 @@ class ReviewCoordinator:
             request.channel_calls.append(record)
             started = time.monotonic()
             context = model_call_context.set(
-                {
-                    "channel": channel.settings.id,
-                    "project_id": request.project_id,
-                    "mr_iid": request.mr_iid,
-                    "head_sha": request.head_sha,
-                    "stage": stage,
-                    "batch": batch_index,
-                    "review_mode": self._review_mode,
-                    "rule_profiles": list(rule_profiles),
-                }
+                self._model_call_context(
+                    request,
+                    channel=channel.settings.id,
+                    stage=stage,
+                    batch_index=batch_index,
+                    rule_profiles=rule_profiles,
+                )
             )
             try:
                 # 每次调用对应一次持久额度预留；适配器内部不能隐藏轮换请求。
