@@ -8,6 +8,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
+from typing import Any, cast
 
 import httpx
 
@@ -115,7 +116,7 @@ async def check_model_status(response: httpx.Response) -> None:
     error = httpx.HTTPStatusError(
         "model endpoint rejected request", request=response.request, response=response
     )
-    error.channel_failure = http_failure(response)
+    cast(Any, error).channel_failure = http_failure(response)
     body = bytearray()
     try:
         async for chunk in response.aiter_bytes():
@@ -127,9 +128,9 @@ async def check_model_status(response: httpx.Response) -> None:
         raise error from None
     except asyncio.CancelledError as cancelled:
         # 原样传播用户取消；仅当外层调用总时限将其转换为 TimeoutError 时，恢复状态。
-        cancelled.model_http_status_error = error
+        cast(Any, cancelled).model_http_status_error = error
         raise
-    error.channel_failure = http_failure(response, bytes(body))
+    cast(Any, error).channel_failure = http_failure(response, bytes(body))
     raise error
 
 

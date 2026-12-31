@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from ai_reviewer.events import MergeRequestPayload
 from ai_reviewer.gitlab import GitLabClient
-from ai_reviewer.queue import QueueUnavailableError, SQLiteQueue
+from ai_reviewer.queue import QueuedDelivery, QueueUnavailableError, SQLiteQueue
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +66,11 @@ class QueuedReviewNotifier:
                         continue
                     seen.add(key)
                     try:
-                        if await self._gitlab.announce_queued_review(
-                            *key, queue_guard=lambda item=delivery: self._queue.is_queued(item)
-                        ):
+
+                        def queue_guard(item: QueuedDelivery = delivery) -> bool:
+                            return self._queue.is_queued(item)
+
+                        if await self._gitlab.announce_queued_review(*key, queue_guard=queue_guard):
                             self._announced.add(identity)
                     except Exception as error:
                         logger.warning(

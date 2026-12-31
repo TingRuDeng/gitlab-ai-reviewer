@@ -228,6 +228,8 @@ class ReviewWorker:
                 now=queue_now,
             )
 
+        request: ReviewRequest
+
         def bind_context(context: ReviewContext) -> None:
             nonlocal request
             # 错误兜底必须使用该 delivery 实际开始时的背景，不能绑定失败后的新需求。

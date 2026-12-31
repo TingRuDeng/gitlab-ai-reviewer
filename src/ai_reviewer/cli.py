@@ -6,7 +6,7 @@ from contextlib import suppress
 
 import httpx
 import uvicorn
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ai_reviewer.config import ModelChannelSettings, WebhookSettings, WorkerSettings
 from ai_reviewer.health import HeartbeatError
@@ -43,7 +43,7 @@ def _safe_location(
     loc: tuple[object, ...], root_model: type[WebhookSettings] | type[WorkerSettings]
 ) -> str:
     """只保留整数索引和模型已声明的字段名；任意字典键统一降级为占位符。"""
-    model: type = root_model
+    model: type[BaseModel] = root_model
     parts: list[str] = []
     for component in loc:
         if isinstance(component, int):

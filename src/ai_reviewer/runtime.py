@@ -1,5 +1,8 @@
+from typing import cast
+
 import httpx
 from fastapi import FastAPI
+from pydantic import SecretStr
 
 from ai_reviewer.app import WebhookPolicy, create_app
 from ai_reviewer.channels import Channel, ModelChannels
@@ -80,8 +83,8 @@ def build_worker(settings: WorkerSettings, http_client: httpx.AsyncClient) -> Re
         checkpoint_context = "|".join(
             (
                 _CHECKPOINT_CONTEXT_VERSION,
-                settings.openai_base_url,
-                settings.openai_model,
+                cast(str, settings.openai_base_url),
+                cast(str, settings.openai_model),
                 settings.openai_api_mode,
                 settings.openai_reasoning_effort or "default",
                 str(settings.openai_max_output_tokens),
@@ -157,9 +160,9 @@ def build_worker(settings: WorkerSettings, http_client: httpx.AsyncClient) -> Re
 
 def _single_model(settings: WorkerSettings, http_client: httpx.AsyncClient) -> OpenAIReviewer:
     return OpenAIReviewer(
-        base_url=settings.openai_base_url,
-        api_key=settings.openai_api_key.get_secret_value(),
-        model=settings.openai_model,
+        base_url=cast(str, settings.openai_base_url),
+        api_key=cast(SecretStr, settings.openai_api_key).get_secret_value(),
+        model=cast(str, settings.openai_model),
         http_client=http_client,
         allow_insecure_http=settings.openai_allow_insecure_http,
         api_mode=settings.openai_api_mode,

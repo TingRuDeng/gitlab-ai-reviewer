@@ -5,12 +5,12 @@ import logging
 import re
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Literal, TypedDict
+from typing import Any, Literal, NoReturn, TypedDict, cast
 from urllib.parse import urlparse
 
 import httpx
@@ -255,7 +255,7 @@ def _normalized_rule_profiles(value: object) -> list[str]:
     return [profile for profile in RULE_PROFILE_ORDER if profile in requested]
 
 
-def _system_prompt_with_rule_profiles(base_prompt: str, context: dict[str, object]) -> str:
+def _system_prompt_with_rule_profiles(base_prompt: str, context: Mapping[str, object]) -> str:
     mode = context.get("review_mode")
     stage = context.get("stage")
     eligible = (mode == "hybrid" and stage in {"initial", "format_retry", "location_retry"}) or (
@@ -273,7 +273,7 @@ def _system_prompt_with_rule_profiles(base_prompt: str, context: dict[str, objec
     return base_prompt + "\n\n" + "\n".join(lines)
 
 
-_REVIEW_SCHEMA = {
+_REVIEW_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "summary": {"type": "string"},
@@ -450,8 +450,11 @@ class OpenAIReviewer:
                 }
                 raise ModelResponseError("agent_session_budget", "agent session budget exceeded")
             if self._api_mode == "claude_messages":
-                return await self._request_claude_messages(
-                    messages, metrics, tools=tools, system_prompt=system_prompt
+                return cast(
+                    AgentTurn,
+                    await self._request_claude_messages(
+                        messages, metrics, tools=tools, system_prompt=system_prompt
+                    ),
                 )
             return await self._request_responses_turn(
                 messages, metrics, tools=tools, system_prompt=system_prompt
@@ -502,8 +505,11 @@ class OpenAIReviewer:
     async def _review_claude_messages(
         self, prompt: str, metrics: dict[str, object], system_prompt: str
     ) -> str:
-        return await self._request_claude_messages(
-            [{"role": "user", "content": prompt}], metrics, system_prompt=system_prompt
+        return cast(
+            str,
+            await self._request_claude_messages(
+                [{"role": "user", "content": prompt}], metrics, system_prompt=system_prompt
+            ),
         )
 
     async def _request_claude_messages(
@@ -986,6 +992,7 @@ class _ResponsesAgentStream:
             _record_usage(
                 self.metrics, response.get("usage") if isinstance(response, dict) else None
             )
+            code: ModelResponseErrorCode
             if kind == "response.incomplete":
                 code = "model_response_incomplete"
                 failure = None
@@ -1137,6 +1144,7 @@ class _ResponsesAgentStream:
                 or index in self.done_items
                 or self.added_items[index].get("type") != "function_call"
                 or self.added_items[index].get("id") != item_id
+                or not isinstance(item_id, str)
                 or item_id in self.arguments_done
                 or not isinstance(args, str)
                 or self.argument_deltas.get(item_id, "") != args
@@ -1144,18 +1152,18 @@ class _ResponsesAgentStream:
                 self._invalid("invalid_function_done")
             self.arguments_done.add(item_id)
         elif kind == "response.reasoning_text.delta":
-            key = self._explicit_reasoning_part_key(event)
+            reasoning_key = self._explicit_reasoning_part_key(event)
             delta = event.get("delta")
             if not isinstance(delta, str):
                 self._invalid("invalid_reasoning_text_delta")
-            if key is not None:
+            if reasoning_key is not None:
                 if (
-                    key not in self.parts
-                    or self.parts[key].get("type") != "reasoning_text"
-                    or key in self.text_done
+                    reasoning_key not in self.parts
+                    or self.parts[reasoning_key].get("type") != "reasoning_text"
+                    or reasoning_key in self.text_done
                 ):
                     self._invalid("invalid_reasoning_text_delta")
-                self.text_deltas[key] = self.text_deltas.get(key, "") + delta
+                self.text_deltas[reasoning_key] = self.text_deltas.get(reasoning_key, "") + delta
             # 显式 reasoning_text 与最终 output_text 分别计量；done/completed
             # 只做一致性核对，不再次扣减预算。无 content part 的既有流也计数。
             self.reasoning_chars += len(delta)
@@ -1164,17 +1172,17 @@ class _ResponsesAgentStream:
                     "reasoning_text", self.reasoning_chars, self.max_reasoning_chars
                 )
         elif kind == "response.reasoning_text.done":
-            key = self._explicit_reasoning_part_key(event)
-            if key is None:
+            reasoning_key = self._explicit_reasoning_part_key(event)
+            if reasoning_key is None:
                 return
             if (
-                key not in self.parts
-                or self.parts[key].get("type") != "reasoning_text"
-                or key in self.text_done
-                or event.get("text") != self.text_deltas.get(key, "")
+                reasoning_key not in self.parts
+                or self.parts[reasoning_key].get("type") != "reasoning_text"
+                or reasoning_key in self.text_done
+                or event.get("text") != self.text_deltas.get(reasoning_key, "")
             ):
                 self._invalid("reasoning_text_done_mismatch")
-            self.text_done.add(key)
+            self.text_done.add(reasoning_key)
         elif kind in {
             "response.reasoning_summary_part.added",
             "response.reasoning_summary_part.done",
@@ -1298,7 +1306,7 @@ class _ResponsesAgentStream:
         text = "".join(text_parts)
         if text and len(text) > self.max_chars:
             raise self._output_budget_error("output_text", len(text), self.max_chars)
-        stop_reason = "tool_use" if calls else "end_turn"
+        stop_reason: Literal["end_turn", "tool_use"] = "tool_use" if calls else "end_turn"
         if stop_reason == "tool_use" and disallowed_tool_message:
             self.diagnose(
                 "finish",
@@ -1328,7 +1336,7 @@ class _ResponsesAgentStream:
     def finish_review_text(self) -> str:
         """Return one unambiguous final message from a complete review response."""
         self.finish()
-        output_items = self.output["output"]
+        output_items = cast(dict, self.output)["output"]
         messages = [item for item in output_items if item.get("type") == "message"]
         if len(messages) == 1:
             if messages[0].get("phase") not in {None, "final_answer"}:
@@ -1401,7 +1409,7 @@ class _ResponsesAgentStream:
         safe["delta_chars"] = len(delta) if isinstance(delta, str) else None
         self.event_history.append(safe)
 
-    def _invalid(self, reason: str) -> None:
+    def _invalid(self, reason: str) -> NoReturn:
         self.diagnose(self.diagnostic_origin, reason)
         raise ModelResponseError("invalid_model_api_response", "invalid Responses agent stream")
 
@@ -1628,7 +1636,7 @@ class _ClaudeStream:
         self.blocks: list[dict] = []
         self.current: dict = {}
         self.tool_ids: set[str] = set()
-        self.stop_reason = "end_turn"
+        self.stop_reason: Literal["end_turn", "tool_use"] = "end_turn"
         self.stream_bytes = 0
         self.event_count = 0
         self.thinking_chars = 0
@@ -1636,7 +1644,7 @@ class _ClaudeStream:
         self._signature_chars_current = 0
 
     @staticmethod
-    def invalid() -> None:
+    def invalid() -> NoReturn:
         raise ModelResponseError("invalid_model_api_response", "invalid model API response")
 
     def feed(self, chunk: bytes) -> None:
@@ -1667,7 +1675,7 @@ class _ClaudeStream:
                 self.too_large()
 
     @staticmethod
-    def too_large() -> None:
+    def too_large() -> NoReturn:
         raise ModelResponseError("model_response_too_large", "model response too large")
 
     def frame(self, raw: bytes) -> None:
@@ -1822,7 +1830,7 @@ class _ClaudeStream:
                         or not isinstance(name, str)
                     ):
                         self.invalid()
-                    if name not in self.agent_tools:
+                    if name not in cast(frozenset[str], self.agent_tools):
                         raise ModelResponseError("agent_unknown_tool", "unknown agent tool")
                     self.tool_ids.add(tool_id)
                     if len(self.tool_ids) > MAX_TOOL_USES_PER_TURN_HARD:

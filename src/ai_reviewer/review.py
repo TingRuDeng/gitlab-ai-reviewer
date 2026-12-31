@@ -7,7 +7,7 @@ import re
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -279,7 +279,8 @@ class AgentCandidateDecision(BaseModel):
 
 class AgentReview(ModelReview):
     model_config = ConfigDict(extra="forbid", strict=True)
-    findings: list[AgentFinding] = Field(max_length=10)
+    # Pydantic 子类收窄字段类型，基类 list[Finding] 因不变性需局部忽略。
+    findings: list[AgentFinding] = Field(max_length=10)  # type: ignore[assignment]
     context_checks: list[AgentContextCheck] = Field(default_factory=list, max_length=20)
     candidate_decisions: list[AgentCandidateDecision] = Field(default_factory=list, max_length=10)
 
@@ -559,9 +560,10 @@ class ReviewCoordinator:
         if status is not None:
             return ReviewResult(status=status)
 
-        request = replace(request, context=ReviewContext.build(snapshot, []))
+        context = ReviewContext.build(snapshot, [])
+        request = replace(request, context=context)
         if request.context_observer is not None:
-            request.context_observer(request.context)
+            request.context_observer(context)
         should_review = await self._gitlab.begin_review(
             request.project_id,
             request.mr_iid,
@@ -580,9 +582,10 @@ class ReviewCoordinator:
 
         request.require_active_lease()
         diffs = await self._gitlab.get_diffs(request.project_id, request.mr_iid)
-        request = replace(request, context=ReviewContext.build(snapshot, diffs))
+        context = ReviewContext.build(snapshot, diffs)
+        request = replace(request, context=context)
         if request.context_observer is not None:
-            request.context_observer(request.context)
+            request.context_observer(context)
         limits = self._limits
         if (
             self._review_mode == "hybrid"
@@ -613,7 +616,7 @@ class ReviewCoordinator:
             # 上限在此按 Diff 预算加上下文信封、max_context_chars 源码预算
             # 与固定余量计算，源码取证本身仍由 max_context_chars 单独约束。
             max_prompt_chars=limits.max_total_chars
-            + len(request.context.envelope)
+            + len(context.envelope)
             + self._max_context_chars
             + 40_000
             if self._review_mode == "hybrid"
@@ -1005,7 +1008,9 @@ class ReviewCoordinator:
             incomplete_paths={item.path for item in semantic_incomplete},
         )
         merged_findings, findings_truncated = _dedupe_findings_with_truncation(
-            finding for outcome in successful for finding in outcome.response.findings
+            finding
+            for outcome in successful
+            for finding in cast(ModelReview, outcome.response).findings
         )
         response = ModelReview(
             summary=_merge_batch_summaries(successful),
@@ -1102,7 +1107,7 @@ class ReviewCoordinator:
         review_key = request.checkpoint_key
         if store is None or review_key is None:
             return True
-        owner_kwargs: dict[str, object] = {}
+        owner_kwargs: dict[str, Any] = {}
         if request.checkpoint_delivery_id is not None or request.checkpoint_lease_id is not None:
             if request.checkpoint_delivery_id is None or request.checkpoint_lease_id is None:
                 raise ValueError("checkpoint lease owner is incomplete")
@@ -1138,7 +1143,7 @@ class ReviewCoordinator:
         including for custom callers that leave the context empty.
         """
 
-        payload = {
+        payload: dict[str, Any] = {
             "version": _CHECKPOINT_CONTEXT_VERSION,
             "requirement_context": context.fingerprint if context else None,
             "context": self._checkpoint_context,
@@ -1327,12 +1332,12 @@ class ReviewCoordinator:
                 evidence_completion=evidence.completion_checkpoint(),
             )
         except (httpx.HTTPStatusError, httpx.RequestError, ModelResponseError) as error:
-            error.review_stage = stage
-            error.evidence_metadata = metadata()
-            error.agent_calls = dict(calls)
-            error.evidence_files = tuple(sorted(repository.requested))
-            error.context_chars = evidence.chars
-            error.evidence_completion = evidence.completion_checkpoint()
+            cast(Any, error).review_stage = stage
+            cast(Any, error).evidence_metadata = metadata()
+            cast(Any, error).agent_calls = dict(calls)
+            cast(Any, error).evidence_files = tuple(sorted(repository.requested))
+            cast(Any, error).context_chars = evidence.chars
+            cast(Any, error).evidence_completion = evidence.completion_checkpoint()
             _diagnostic(request, stage, batch.index, _checkpoint_error_code(error))
             raise
         finally:
@@ -1445,6 +1450,7 @@ class ReviewCoordinator:
                     context_chars=evidence.chars,
                     evidence_completion=evidence.completion_checkpoint(),
                 )
+            initial_response = cast(ModelReview, initial_response)
             candidates = _semantic_candidates(
                 initial_response,
                 minimum_confidence=_HYBRID_STAGE2_MIN_FINDING_CONFIDENCE,
@@ -1533,12 +1539,12 @@ class ReviewCoordinator:
         except (httpx.HTTPStatusError, httpx.RequestError, ModelResponseError) as error:
             restore_cached_completion()
             error_stage = getattr(error, "review_stage", stage)
-            error.review_stage = error_stage
-            error.evidence_metadata = metadata()
-            error.agent_calls = dict(calls)
-            error.evidence_files = tuple(sorted(repository.requested))
-            error.context_chars = evidence.chars
-            error.evidence_completion = evidence.completion_checkpoint()
+            cast(Any, error).review_stage = error_stage
+            cast(Any, error).evidence_metadata = metadata()
+            cast(Any, error).agent_calls = dict(calls)
+            cast(Any, error).evidence_files = tuple(sorted(repository.requested))
+            cast(Any, error).context_chars = evidence.chars
+            cast(Any, error).evidence_completion = evidence.completion_checkpoint()
             _diagnostic(request, error_stage, batch.index, _checkpoint_error_code(error))
             raise
         finally:
@@ -1628,7 +1634,7 @@ class ReviewCoordinator:
             ]
             prompt["source_evidence"] = list(evidence.records.values())
             provided_ids.update(evidence.records)
-        messages = [{"role": "user", "content": prompt_json(prompt)}]
+        messages: list[dict] = [{"role": "user", "content": prompt_json(prompt)}]
         seen_tool_ids: set[str] = set()
         attempted_channels: set[str] = set()
         bound_channel: SelectedChannel | None = None
@@ -1900,7 +1906,7 @@ class ReviewCoordinator:
                             if round_index == max_turns - 1
                             else _OVERFLOW_TOOL_INSTRUCTION
                         )
-                        payload: dict[str, object] = {
+                        overflow_payload: dict[str, object] = {
                             "status": "error",
                             "error_code": "agent_tool_budget",
                             "max_tools_per_turn": MAX_TOOLS_PER_TURN,
@@ -1919,14 +1925,14 @@ class ReviewCoordinator:
                             {
                                 "type": "tool_result",
                                 "tool_use_id": tool.id,
-                                "content": prompt_json(payload),
+                                "content": prompt_json(overflow_payload),
                             }
                         )
                     messages.append({"role": "user", "content": results})
                     continue
                 if turn.stop_reason != "end_turn" or turn.tool_uses:
                     raise EvidenceError("agent_invalid_terminal")
-                code = (
+                code: Literal["invalid_model_schema", "invalid_semantic_model_schema"] = (
                     "invalid_semantic_model_schema"
                     if candidates is not None
                     else "invalid_model_schema"
@@ -2272,6 +2278,7 @@ class ReviewCoordinator:
                             "locator_calls": evidence.locator_calls,
                         }
                     if error_code is not None:
+                        diagnostics = cast(dict[str, object], diagnostics)
                         if round_index >= max_turns - 1:
                             raise EvidenceError(
                                 error_code,
@@ -2650,7 +2657,7 @@ class ReviewCoordinator:
                 request.require_active_lease()
                 raise _ModelCallFailure("model_call_budget")
             calls[stage] = calls.get(stage, 0) + 1
-            record = {
+            record: dict[str, Any] = {
                 "channel": "default",
                 "model": getattr(self._model, "model_name", "unknown"),
                 "fingerprint": "single-channel",
@@ -2728,7 +2735,7 @@ class ReviewCoordinator:
         except (httpx.HTTPError, ModelResponseError) as error:
             failure = channel_failure(error)
             record["error_code"] = failure.code if failure else _checkpoint_error_code(error)
-            error.review_stage = stage
+            cast(Any, error).review_stage = stage
             _diagnostic(request, stage, batch_index, record["error_code"])
             if failure is None:
                 raise
@@ -2926,7 +2933,7 @@ class ReviewCoordinator:
             request.require_active_lease()
             raise _ModelCallFailure("model_call_budget")
         _diagnostic(request, stage, batch_index, None)
-        record = {
+        record: dict[str, Any] = {
             "channel": "default",
             "model": getattr(self._model, "model_name", "unknown"),
             "fingerprint": "single-channel",
@@ -2949,7 +2956,7 @@ class ReviewCoordinator:
             response = await self._model.review(prompt)
         except (httpx.HTTPStatusError, httpx.RequestError, ModelResponseError) as error:
             record["error_code"] = _checkpoint_error_code(error)
-            error.review_stage = stage
+            cast(Any, error).review_stage = stage
             _diagnostic(request, stage, batch_index, _checkpoint_error_code(error))
             # Preserve the worker's existing bounded retry/error taxonomy for
             # transport and model-protocol failures.  Batched review can still
@@ -2990,15 +2997,16 @@ class ReviewCoordinator:
         batch_index: int,
         rule_profiles: Sequence[str] = (),
     ) -> str:
+        channels = cast(ModelChannels, self._channels)
         attempted: set[str] = set()
         while True:
             await self._ensure_batch_scope(request)
             try:
-                selected = await self._channels.select(
+                selected = await channels.select(
                     attempted, lease_guard=request.require_active_lease
                 )
             except ModelChannelsUnavailable as error:
-                error.review_stage = stage
+                cast(Any, error).review_stage = stage
                 _diagnostic(request, stage, batch_index, error.error_code)
                 raise
             channel = selected.channel
@@ -3006,7 +3014,7 @@ class ReviewCoordinator:
                 request.require_active_lease()
                 raise _ModelCallFailure("model_call_budget")
             attempted.add(channel.settings.id)
-            record = {
+            record: dict[str, Any] = {
                 "channel": channel.settings.id,
                 "model": channel.settings.model,
                 "fingerprint": channel.fingerprint,
@@ -3031,13 +3039,11 @@ class ReviewCoordinator:
             except (httpx.HTTPError, ModelResponseError) as error:
                 failure = channel_failure(error)
                 record["error_code"] = failure.code if failure else _checkpoint_error_code(error)
-                error.review_stage = stage
+                cast(Any, error).review_stage = stage
                 await self._ensure_batch_scope(request)
                 if failure is None:
                     raise
-                await self._channels.failed(
-                    selected, failure, lease_guard=request.require_active_lease
-                )
+                await channels.failed(selected, failure, lease_guard=request.require_active_lease)
             except asyncio.CancelledError:
                 record["error_code"] = "cancelled"
                 raise
@@ -3060,7 +3066,7 @@ class ReviewCoordinator:
                 )
             if record["error_code"] is None:
                 await self._ensure_batch_scope(request)
-                await self._channels.succeeded(selected, lease_guard=request.require_active_lease)
+                await channels.succeeded(selected, lease_guard=request.require_active_lease)
                 return response
 
     async def _ensure_batch_scope(self, request: ReviewRequest) -> None:
@@ -3324,7 +3330,8 @@ def _json_retry_feedback(diagnostic: dict[str, str | int], *, semantic: bool = F
         ),
         "nesting_limit": "Use only the nesting required by the review schema.",
     }
-    instruction = hints.get(diagnostic.get("kind"))
+    kind = diagnostic.get("kind")
+    instruction = hints.get(kind) if isinstance(kind, str) else None
     if semantic and diagnostic.get("kind") == "empty":
         # 语义复核必须保留候选裁决，不能沿用初审空输出的 findings 提示。
         instruction = (
@@ -3690,7 +3697,7 @@ def _format_line_ranges(lines: frozenset[int]) -> str:
 
 def _file_coverage_from_plan(
     plan: ReviewPlan,
-    successful: tuple[_BatchOutcome, ...],
+    successful: Sequence[_BatchOutcome],
     skipped: tuple[tuple[str, str], ...],
     incomplete_paths: Iterable[str] = (),
 ) -> FileCoverage:
@@ -3724,7 +3731,7 @@ def _file_coverage_from_plan(
 def _coverage_from_plan(
     plan: ReviewPlan,
     *,
-    successful: tuple[_BatchOutcome, ...] = (),
+    successful: Sequence[_BatchOutcome] = (),
     failed: int = 0,
     omitted: int = 0,
     skipped: Iterable[tuple[str, str]] | None = None,
@@ -3937,16 +3944,18 @@ def _outcome_from_checkpoint(
         ):
             return None
         calls, files, chars = state
+        validated_metadata = cast(dict[str, dict], metadata)
+        validated_refs = cast(list[list[str]], refs)
         return _BatchOutcome(
             batch=batch,
             response=response,
             model_calls=raw_model_calls,
-            evidence_metadata=metadata,
-            evidence_refs=tuple(tuple(ids) for ids in refs),
+            evidence_metadata=validated_metadata,
+            evidence_refs=tuple(tuple(ids) for ids in validated_refs),
             agent_calls=calls,
             evidence_files=files,
             context_chars=chars,
-            evidence_completion=payload["evidence_completion"],
+            evidence_completion=cast(dict, payload["evidence_completion"]),
             semantic_incomplete=semantic_incomplete,
         )
     return _BatchOutcome(

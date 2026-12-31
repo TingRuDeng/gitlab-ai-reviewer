@@ -151,6 +151,7 @@ python3 -m py_compile scripts/validate_docs.py
 python3 scripts/validate_docs.py . --profile generic
 uv run --frozen --no-sync ruff check .
 uv run --frozen --no-sync ruff format --check .
+uv run --frozen --no-sync mypy src
 uv run --frozen --no-sync pytest
 git diff --check
 docker build --target runtime --tag gitlab-ai-reviewer:local .
@@ -164,7 +165,7 @@ gitlab-ai-reviewer worker
 gitlab-ai-reviewer once
 ```
 
-`once` 最多处理一条已排队 delivery。GitHub Actions 会执行同样的文档校验，构建 `Dockerfile` 的 `test` 阶段，在 `--network none` 且挂载 tmpfs `/tmp` 的容器中运行 Ruff 与 pytest，最后构建并清理 `runtime` 镜像。
+`once` 最多处理一条已排队 delivery。GitHub Actions 会执行同样的文档校验，构建 `Dockerfile` 的 `test` 阶段，在 `--network none` 且挂载 tmpfs `/tmp` 的容器中运行 Ruff、mypy 与 pytest，最后构建并清理 `runtime` 镜像。
 
 ## 许可
 

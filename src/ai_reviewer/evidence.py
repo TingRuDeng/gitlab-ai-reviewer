@@ -4,7 +4,7 @@ import hashlib
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -168,7 +168,11 @@ class ReadFile(_Arguments):
     end_line: int = Field(ge=1)
 
 
-_ARGUMENTS = {"list_files": ListFiles, "search_code": SearchCode, "read_file": ReadFile}
+_ARGUMENTS: dict[str, type[ListFiles] | type[SearchCode] | type[ReadFile]] = {
+    "list_files": ListFiles,
+    "search_code": SearchCode,
+    "read_file": ReadFile,
+}
 _DESCRIPTIONS = {
     "list_files": "分页列出当前 MR head/base 的目录。path 必须使用规范的仓库相对路径："
     '根目录传 ""，子目录如 "src"；不要带前导或末尾 "/"，不要用 "."、"./" 或 ".."。'
@@ -459,31 +463,37 @@ class EvidenceBatch:
                     self.complete_read_paths.add(key)
                 return result
             is_directory = isinstance(args, ListFiles)
+            directory_args = cast(ListFiles, args)
+            search_args = cast(SearchCode, args)
             if is_directory:
                 # 路径校验必须先于哈希和分页，避免孤立代理码位在 encode 时
                 # 抛出未捕获异常，也避免非法路径进入分页/定位逻辑。
                 _validate_context_path(
-                    args.path,
+                    directory_args.path,
                     directory=True,
                     excluded_paths=repository.excluded_paths,
                 )
-            location = args.path if is_directory else args.query
-            recursion = args.recursive if is_directory else False
+            location = directory_args.path if is_directory else search_args.query
+            recursion = directory_args.recursive if is_directory else False
             locator = hashlib.sha256(f"{name}\0{sha}\0{location}\0{recursion}".encode()).hexdigest()
-            key = (locator, args.page)
-            if args.page != 1 and key not in self.pending_pages and key not in self.seen_pages:
+            page_key = (locator, args.page)
+            if (
+                args.page != 1
+                and page_key not in self.pending_pages
+                and page_key not in self.seen_pages
+            ):
                 raise EvidenceError("evidence_invalid_page")
             if is_directory:
-                kwargs = {"page": args.page}
-                if args.recursive:
+                kwargs: dict[str, Any] = {"page": args.page}
+                if directory_args.recursive:
                     kwargs["recursive"] = True
                 page = await repository.gitlab.list_repository_files(
-                    repository.project_id, args.path, sha, **kwargs
+                    repository.project_id, directory_args.path, sha, **kwargs
                 )
             else:
                 page = await repository.gitlab.search_repository_code(
                     repository.project_id,
-                    args.query,
+                    search_args.query,
                     sha,
                     page=args.page,
                 )
@@ -507,10 +517,10 @@ class EvidenceBatch:
                 previously_complete = False
                 consume = True
             if consume:
-                self.seen_pages.add(key)
+                self.seen_pages.add(page_key)
             paths = set(previous.get("paths", []))
             for item in page.items:
-                path = item["path"]
+                path = cast(str, item["path"])
                 if item.get("type") == "tree" or path in repository.excluded_paths:
                     continue
                 self.locator_paths.add((sha, path))
@@ -525,10 +535,10 @@ class EvidenceBatch:
                     self.locator_test_paths.add((sha, path))
                     repository.locator_test_paths.add((sha, path))
                 paths.add(path)
-            if consume and key in self.pending_pages:
-                self.pending_pages.remove(key)
-                repository.resolve_pending(key)
-                self.directory_pending_pages.pop(key, None)
+            if consume and page_key in self.pending_pages:
+                self.pending_pages.remove(page_key)
+                repository.resolve_pending(page_key)
+                self.directory_pending_pages.pop(page_key, None)
             next_page = page.next_page
             if (
                 next_page is not None
@@ -541,8 +551,8 @@ class EvidenceBatch:
                 if is_directory:
                     self.directory_pending_pages[(locator, next_page)] = (
                         sha,
-                        args.path,
-                        args.recursive,
+                        directory_args.path,
+                        directory_args.recursive,
                     )
             if is_directory:
                 complete = next_page is None and (continuous or previously_complete)
@@ -551,8 +561,8 @@ class EvidenceBatch:
                     "evidence_id": locator_id,
                     "kind": "directory",
                     "sha": sha,
-                    "path": args.path,
-                    "recursive": args.recursive,
+                    "path": directory_args.path,
+                    "recursive": directory_args.recursive,
                     "paths": sorted(paths),
                     "complete": complete,
                     "truncated": not complete,

@@ -14,6 +14,7 @@ ai_summary:
     - ".github/workflows/ci.yml"
   verify_with:
     - "python3 scripts/validate_docs.py . --profile generic"
+    - "uv run --frozen --no-sync mypy src"
     - "uv run --frozen --no-sync pytest"
     - "git diff --check"
   stale_when:
@@ -67,6 +68,7 @@ python3 -m py_compile scripts/validate_docs.py
 python3 scripts/validate_docs.py . --profile generic
 uv run --frozen --no-sync ruff check .
 uv run --frozen --no-sync ruff format --check .
+uv run --frozen --no-sync mypy src
 uv run --frozen --no-sync pytest
 git diff --check
 ```

@@ -90,6 +90,14 @@ def test_test_stage_and_local_mounts_protect_tmp() -> None:
     assert "--mount=type=tmpfs,target=/tmp" in dockerfile
 
 
+def test_dockerfile_and_workflow_enforce_mypy_typecheck() -> None:
+    dockerfile = (REPOSITORY_ROOT / "Dockerfile").read_text()
+    workflow = (REPOSITORY_ROOT / ".github/workflows/ci.yml").read_text()
+
+    assert "uv run --frozen --no-sync mypy src" in dockerfile
+    assert "uv run --frozen --no-sync mypy src" in workflow
+
+
 def test_runtime_secret_files_are_excluded_from_git_and_build_context() -> None:
     gitignore = (REPOSITORY_ROOT / ".gitignore").read_text()
     dockerignore = (REPOSITORY_ROOT / ".dockerignore").read_text()

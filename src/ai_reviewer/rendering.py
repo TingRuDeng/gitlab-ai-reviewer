@@ -680,6 +680,7 @@ def _render_review(
     )
     p1_count = sum(1 for finding in findings if finding.severity == "P1")
     has_p1 = p1_count > 0
+    result_status: Literal["error", "failed", "conditional", "passed"]
     if semantic_incomplete:
         # 未核实候选不因 P1 或其他 Finding 的存在而降级；P1 仍照常展示。
         result_status = "error"
@@ -841,7 +842,7 @@ def _sanitize_plain_text(value: str, *, strict: bool) -> str:
         sanitized,
     )
     sanitized = re.sub(r"(?i)\bwww\.", "www&#46;", sanitized)
-    replacements = {
+    replacements: dict[str, str | int | None] = {
         "\\": "&#92;",
         "[": "&#91;",
         "]": "&#93;",
@@ -1098,8 +1099,8 @@ def _final_report_body(
         sections.insert(insert_at, table)
 
     title = "审查明细"
-    if coverage is not None and (files := coverage.file_coverage) is not None:
-        title = f"审查明细（{files.complete}/{files.planned} 文件）"  # noqa: RUF001
+    if coverage is not None and (file_coverage := coverage.file_coverage) is not None:
+        title = f"审查明细（{file_coverage.complete}/{file_coverage.planned} 文件）"  # noqa: RUF001
     if details := _render_details(sections, title=title):
         body += "\n\n" + details
     return _append_history_metadata(body, review_mode, request.channel_calls, request)

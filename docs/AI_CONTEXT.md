@@ -7,6 +7,7 @@ ai_summary:
   source_of_truth: ["AGENTS.md", "docs/README.md", "src/ai_reviewer", "tests", "Dockerfile"]
   verify_with:
     - "python3 scripts/validate_docs.py . --profile generic"
+    - "uv run --frozen --no-sync mypy src"
     - "uv run --frozen --no-sync pytest"
   stale_when:
     - "入口、队列、GitLab、diff、模型、审查状态、运行环境定位或装配变化。"
@@ -40,7 +41,7 @@ ai_summary:
 ## Runtime and Branch Model
 - Python 包使用官方 PyPI 与 `uv.lock` 锁定版本，切换来源不得升级锁定版本或改变制品哈希。Docker 构建要求 BuildKit；生产与测试依赖先独立安装，源码随后安装为非 editable 包，下载缓存挂载在 `/root/.cache/uv`。镜像仍依赖完整测试阶段，缓存命中不替代验证。基础镜像默认来自官方 registry 并固定 `@sha256` digest，构建阶段支持可选 `UV_DEFAULT_INDEX`、`UV_IMAGE_REGISTRY` 与 `PYTHON_IMAGE_REGISTRY` build-arg；`runtime` 阶段不携带包索引配置。
 - 默认主分支为 `main`；`push` 到 `main` 与 `pull_request` 由 GitHub Actions `.github/workflows/ci.yml` 在 `ubuntu-latest` 运行 `verify` 任务，固定 `permissions: contents: read`，超时 30 分钟并自动取消同分支旧运行。
-- CI 依次编译并校验文档、针对 PR base 或 Push 前后提交执行 `git diff --check`、构建 `Dockerfile` `test` 阶段并在 `--network none --tmpfs /tmp:rw,nosuid,nodev,size=512m` 容器中运行 Ruff 与 pytest，最后构建并清理 `runtime` 镜像。
+- CI 依次编译并校验文档、针对 PR base 或 Push 前后提交执行 `git diff --check`、构建 `Dockerfile` `test` 阶段并在 `--network none --tmpfs /tmp:rw,nosuid,nodev,size=512m` 容器中运行 Ruff、mypy 与 pytest，最后构建并清理 `runtime` 镜像。
 - 根目录 `README.md`、`README.zh-CN.md` 与 `LICENSE` 面向开源用户说明启动、签名、验证和 Apache-2.0 许可；`config/*.env.example` 仅提供占位符样例。
 - 仓库不包含部署自动化；运行环境、真实 GitLab/模型 endpoint、SQLite 持久卷与凭据均由部署方自行配置和验证。
 
@@ -56,7 +57,7 @@ ai_summary:
 - `src/ai_reviewer/evidence.py`：固定 MR/SHA 的只读取证参数校验、完整源码脱敏缓存、分页/文件/字符预算与证据元数据；循环由 Coordinator 控制。
 - `src/ai_reviewer/review.py`：端到端协调、SHA/范围复核、模型 JSON/位置校验、本地严格白名单规范化、hybrid Stage 1/Stage 2 与 agent 编排；`rendering.py` 负责报告渲染、摘要合并与安全 Markdown 转义，仅依赖标准库与底层模块而不反向导入 `review.py`；agent/hybrid 统一使用批次 checkpoint 路径。
 - `src/ai_reviewer/config.py`、`runtime.py`、`cli.py`：环境配置、对象装配以及 `serve`、`worker`、`once` 入口。`AI_REVIEW_WORKER_CONCURRENCY` 仅允许 1 或 2，默认 1 沿用串行消费；2 使用单进程有界异步任务集合，空位才领取，退出先取消并等待审查和通知任务再关闭 HTTP 客户端。`once` 仍最多领取一条；不支持多实例扩容，真实渠道的两路承载能力需独立验证。
-- `tests/`：上述边界的单元与异步测试；`Dockerfile` 在 test stage 执行 Ruff、格式检查和 pytest。
+- `tests/`：上述边界的单元与异步测试；`Dockerfile` 在 test stage 执行 Ruff、格式检查、mypy 和 pytest。
 
 ## Request and Review Flow
 
@@ -100,6 +101,7 @@ python3 -m py_compile scripts/validate_docs.py
 python3 scripts/validate_docs.py . --profile generic
 uv run --frozen --no-sync ruff check .
 uv run --frozen --no-sync ruff format --check .
+uv run --frozen --no-sync mypy src
 uv run --frozen --no-sync pytest
 git diff --check
 ```
@@ -110,7 +112,7 @@ git diff --check
 docker build --target runtime --tag gitlab-ai-reviewer:context-check .
 ```
 
-文档任务只运行上下文 validator；Ruff、pytest 和容器构建必须按任务授权与本地依赖状态执行。真实 GitLab/模型调用、Discussion 写回、持久卷恢复和容器部署需要独立环境验证。
+文档任务只运行上下文 validator；Ruff、mypy、pytest 和容器构建必须按任务授权与本地依赖状态执行。真实 GitLab/模型调用、Discussion 写回、持久卷恢复和容器部署需要独立环境验证。
 ## Stale when
 
 - webhook/事件 schema/签名/allowlist，或 SQLite schema/lease/重试/reconciliation/并发模型变化。

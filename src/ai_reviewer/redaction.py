@@ -9,6 +9,7 @@ import shlex
 import tokenize
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+from typing import cast
 
 _SOURCE_CODE_SUFFIXES = frozenset(
     {
@@ -1515,6 +1516,7 @@ def _redact_secrets_single_stream(
 
         if not source_code or ":" not in assignment.group(0) or "=" in assignment.group(0):
             return False
+        source_path = cast(PurePosixPath, path)
         source = source_body(line)
         offset = len(line) - len(source)
         start = max(0, assignment.start() - offset)
@@ -1527,7 +1529,7 @@ def _redact_secrets_single_stream(
         if after.lstrip().startswith("="):
             # := 是赋值表达式，不能把其冒号当作控制流语句头放行。
             return False
-        if path.suffix.lower() == ".py" and re.match(r"\s*(?:if|for|while|with)\b", source):
+        if source_path.suffix.lower() == ".py" and re.match(r"\s*(?:if|for|while|with)\b", source):
             # 仅把能够独立组成 Python 语句头的冒号视为结构，同行 suite 仍须脱敏。
             try:
                 ast.parse(source[:end].strip() + "\n    pass")
@@ -2922,8 +2924,8 @@ def _redact_secrets_single_stream(
                 output.append(redact_hunk_header(body) + ending)
                 continue
             redacted = True
-            closing = _PEM_END.search(body)
-            if closing is None:
+            pem_closing = _PEM_END.search(body)
+            if pem_closing is None:
                 pem_literals = tuple(
                     dict.fromkeys(
                         (*pem_literals, *(m.group(1) for m in _SECRET_LITERAL.finditer(body)))
@@ -2937,12 +2939,12 @@ def _redact_secrets_single_stream(
                             *pem_literals,
                             *(
                                 m.group(1)
-                                for m in _SECRET_LITERAL.finditer(body[: closing.start()])
+                                for m in _SECRET_LITERAL.finditer(body[: pem_closing.start()])
                             ),
                         )
                     )
                 )
-                suffix = sanitize_known_secrets(body[closing.end() :], literals=pem_literals)
+                suffix = sanitize_known_secrets(body[pem_closing.end() :], literals=pem_literals)
                 body = line_prefix(body) + "[REDACTED PEM BLOCK]" + suffix
                 pem_active = False
                 pem_literals = ()
@@ -2954,12 +2956,12 @@ def _redact_secrets_single_stream(
             if _HUNK_HEADER.match(body):
                 output.append(redact_hunk_header(body) + ending)
                 continue
-            closing = re.search(
+            xml_closing = re.search(
                 rf"(?i)</{re.escape(xml_secret_tag)}\s*>",
                 body,
             )
             redacted = True
-            if closing is None:
+            if xml_closing is None:
                 xml_secret_literals = tuple(
                     dict.fromkeys(
                         (
@@ -2976,13 +2978,13 @@ def _redact_secrets_single_stream(
                             *xml_secret_literals,
                             *(
                                 m.group(1)
-                                for m in _SECRET_LITERAL.finditer(body[: closing.start()])
+                                for m in _SECRET_LITERAL.finditer(body[: xml_closing.start()])
                             ),
                         )
                     )
                 )
                 suffix = sanitize_known_secrets(
-                    body[closing.start() :], literals=xml_secret_literals
+                    body[xml_closing.start() :], literals=xml_secret_literals
                 )
                 body = line_prefix(body) + "[REDACTED]" + suffix
                 xml_secret_tag = None

@@ -50,6 +50,7 @@ RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked,id=reviewer-uv \
     && python -m py_compile scripts/validate_docs.py \
     && uv run --frozen --no-sync ruff check . \
     && uv run --frozen --no-sync ruff format --check . \
+    && uv run --frozen --no-sync mypy src \
     && uv run --frozen --no-sync pytest \
     && touch /test-passed
 

@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
-from typing import Literal
+from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -541,18 +541,20 @@ class GitLabClient:
 
         return [
             DiffFile(
-                path=item["new_path"],
-                diff=item["diff"],
+                path=cast(str, item["new_path"]),
+                diff=cast(str, item["diff"]),
                 generated=item.get("generated_file") is True,
                 too_large=item.get("too_large") is True,
                 old_path=(
-                    item["old_path"] if isinstance(item.get("old_path"), str) else item["new_path"]
+                    cast(str, item["old_path"])
+                    if isinstance(item.get("old_path"), str)
+                    else cast(str, item["new_path"])
                 ),
                 new_file=item.get("new_file") is True,
                 deleted_file=item.get("deleted_file") is True,
                 renamed_file=item.get("renamed_file") is True,
-                a_mode=item["a_mode"] if isinstance(item.get("a_mode"), str) else None,
-                b_mode=item["b_mode"] if isinstance(item.get("b_mode"), str) else None,
+                a_mode=cast(str, item["a_mode"]) if isinstance(item.get("a_mode"), str) else None,
+                b_mode=cast(str, item["b_mode"]) if isinstance(item.get("b_mode"), str) else None,
             )
             for item in items
         ]
@@ -744,7 +746,7 @@ class GitLabClient:
         recovered: list[dict[str, object]] = []
         for item in items:
             if _needs_raw_diff(item):
-                path = item["new_path"]
+                path = cast(str, item["new_path"])
                 raw_item = raw_by_path.get(path)
                 if raw_item is None or _needs_raw_diff(raw_item):
                     raise GitLabCoverageError("collapsed diff is missing from raw response")
@@ -1778,7 +1780,7 @@ class GitLabClient:
         path: str,
         *,
         byte_limit: int | None = None,
-        **kwargs: object,
+        **kwargs: Any,
     ) -> httpx.Response:
         token = _PRIVATE_REQUEST.set(True)
         try:
@@ -1792,7 +1794,7 @@ class GitLabClient:
         path: str,
         *,
         byte_limit: int | None = None,
-        **kwargs: object,
+        **kwargs: Any,
     ) -> httpx.Response:
         limit = min(self._max_response_bytes, byte_limit or self._max_response_bytes)
         request = self._http.build_request(

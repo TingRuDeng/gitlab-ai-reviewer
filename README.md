@@ -153,6 +153,7 @@ python3 -m py_compile scripts/validate_docs.py
 python3 scripts/validate_docs.py . --profile generic
 uv run --frozen --no-sync ruff check .
 uv run --frozen --no-sync ruff format --check .
+uv run --frozen --no-sync mypy src
 uv run --frozen --no-sync pytest
 git diff --check
 docker build --target runtime --tag gitlab-ai-reviewer:local .
@@ -166,7 +167,7 @@ gitlab-ai-reviewer worker
 gitlab-ai-reviewer once
 ```
 
-`once` processes at most one queued delivery. GitHub Actions runs the same document checks, builds the Dockerfile `test` stage, runs Ruff and pytest inside `--network none` with a tmpfs `/tmp`, and builds and removes the `runtime` image.
+`once` processes at most one queued delivery. GitHub Actions runs the same document checks, builds the Dockerfile `test` stage, runs Ruff, mypy, and pytest inside `--network none` with a tmpfs `/tmp`, and builds and removes the `runtime` image.
 
 ## License
 
